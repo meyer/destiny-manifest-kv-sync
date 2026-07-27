@@ -5,63 +5,18 @@ import {
   getDestinyManifestComponent,
 } from "bungie-api-ts/destiny2";
 import { bungieHttpClient } from "./bungieHttpClient.mjs";
-import { getThingOrThrow, invariant, sliceThingIntoChunks } from "./utils.mjs";
+import { kvBulkPut, kvGetValue, kvPutValue } from "./cloudflareKv.mjs";
+import { invariant } from "./utils.mjs";
 
-const MAX_BULK_DATA_ITEMS = 10000;
-const BULK_PUT_CHUNK_SIZE = MAX_BULK_DATA_ITEMS / 5;
+/**
+ * The manifest version last synced to this namespace. Stored in KV rather than
+ * an Actions cache so it cannot be evicted, and so any consumer can ask which
+ * version a namespace is on.
+ */
+const MANIFEST_VERSION_KEY = "_meta/manifestVersion";
+
 const DRY_RUN = !!process.env.DRY_RUN;
-
-/** @param {unknown[]} items */
-const cloudflareKVBulkPut = async (items) => {
-  const response = await fetch(
-    format(
-      "https://api.cloudflare.com/client/v4/accounts/%s/storage/kv/namespaces/%s/bulk",
-      process.env.CLOUDFLARE_ACCOUNT_ID,
-      process.env.CLOUDFLARE_NAMESPACE_ID,
-    ),
-    {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
-      },
-      body: JSON.stringify(items),
-    },
-  );
-
-  const responseText = await response.text();
-
-  let responseJson;
-  try {
-    responseJson = JSON.parse(responseText);
-  } catch (error) {
-    throw new Error("Received a non-JSON response: " + responseText);
-  }
-
-  if (
-    responseJson &&
-    typeof responseJson === "object" &&
-    responseJson.success !== true
-  ) {
-    throw new Error("response.success was not `true`: " + responseText);
-  }
-
-  if (response.status !== 200) {
-    throw new Error(response.status + " " + response.statusText);
-  }
-};
-
-/** @param {unknown[]} values */
-const uploadBatchToCloudflareKV = async (values) => {
-  await Promise.all(
-    sliceThingIntoChunks(values, BULK_PUT_CHUNK_SIZE).map(
-      async (chunk, index) => {
-        console.log("Batch %d: %d items", index + 1, chunk.length);
-        await cloudflareKVBulkPut(chunk);
-      },
-    ),
-  );
-};
+const FORCE_SYNC = !!process.env.FORCE_SYNC;
 
 const skippedTables = [
   "DestinyArtDyeReferenceDefinition",
@@ -70,7 +25,7 @@ const skippedTables = [
   "DestinyInventoryItemLiteDefinition",
 ];
 
-try {
+const run = async () => {
   if (DRY_RUN) {
     console.info("Running in dry run mode — will not upload to KV");
   }
@@ -82,6 +37,29 @@ try {
   const manifestVersion = manifest.version;
 
   console.info("Current manifest version: " + manifestVersion);
+
+  // Every key/value pair is a billed write, so re-uploading an unchanged
+  // manifest costs money and achieves nothing. Bail out before downloading
+  // any tables.
+  const syncedVersion = await kvGetValue(MANIFEST_VERSION_KEY);
+  console.info(
+    "Last synced manifest version: " + (syncedVersion ?? "(none recorded)"),
+  );
+
+  if (syncedVersion === manifestVersion) {
+    if (FORCE_SYNC) {
+      console.info("Manifest is unchanged, but FORCE_SYNC is set — syncing");
+    } else if (DRY_RUN) {
+      console.info(
+        "Manifest is unchanged — a real run would stop here. Continuing so " +
+          "the dry run still exercises the download path.",
+      );
+    } else {
+      console.info("Manifest is unchanged — nothing to do");
+      return;
+    }
+  }
+
   const enPaths = manifest.jsonWorldComponentContentPaths.en;
   invariant(enPaths, "No en paths in jsonWorldComponentContentPaths");
 
@@ -135,29 +113,19 @@ try {
 
   if (DRY_RUN) {
     console.info("Dry run complete — skipping KV upload");
-  } else {
-    const chunks = sliceThingIntoChunks(kvItems, MAX_BULK_DATA_ITEMS);
-
-    let chunkIndex = 0;
-    for (const chunk of chunks) {
-      const startNum = chunkIndex * MAX_BULK_DATA_ITEMS;
-      const timeLabel = format(
-        "%d of %d: items %d-%d",
-        chunkIndex + 1,
-        chunks.length,
-        startNum + 1,
-        startNum + chunk.length,
-      );
-      console.time(timeLabel);
-      await uploadBatchToCloudflareKV(chunk);
-      console.timeEnd(timeLabel);
-      chunkIndex++;
-    }
+    return;
   }
+
+  await kvBulkPut(kvItems);
+
+  // Written last, and only on success, so a partial upload is retried on the
+  // next run rather than recorded as complete.
+  await kvPutValue(MANIFEST_VERSION_KEY, manifestVersion);
+  console.info("Recorded manifest version " + manifestVersion);
+};
+
+try {
+  await run();
 } catch (error) {
-  setFailed(
-    /** @type {any} */ (error).message + /** @type {any} */ (error).stack
-      ? "\n\n" + /** @type {any} */ (error).stack
-      : "",
-  );
+  setFailed(/** @type {any} */ (error));
 }

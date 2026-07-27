@@ -32,6 +32,6 @@ export const sliceThingIntoChunks = (items, chunkSize) => {
   const totalItems = items.length;
   const numChunks = Math.ceil(totalItems / chunkSize);
   return Array.from({ length: numChunks }).map((_, index) =>
-    items.slice(index * chunkSize, (index + 1) * chunkSize)
+    items.slice(index * chunkSize, (index + 1) * chunkSize),
   );
 };
