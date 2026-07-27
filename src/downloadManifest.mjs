@@ -20,12 +20,12 @@ const MANIFEST_VERSION_KEY = "_meta/manifestVersion";
 const DRY_RUN = !!process.env.DRY_RUN;
 const FORCE_SYNC = !!process.env.FORCE_SYNC;
 
-const skippedTables = [
+const skippedTables = new Set([
   "DestinyArtDyeReferenceDefinition",
   "DestinyArtDyeChannelDefinition",
   // just use DestinyInventoryItemDefinition
   "DestinyInventoryItemLiteDefinition",
-];
+]);
 
 const run = async () => {
   if (DRY_RUN) {
@@ -69,13 +69,13 @@ const run = async () => {
   const tableNames = /** @type {any} */ (
     Object.keys(enPaths)
       .filter((tableName) => {
-        if (skippedTables.includes(tableName)) {
+        if (skippedTables.has(tableName)) {
           console.debug("Skipping table " + tableName);
           return false;
         }
         return true;
       })
-      .sort()
+      .toSorted()
   );
 
   /** @type {Array<{ key: string, value: string }>} */

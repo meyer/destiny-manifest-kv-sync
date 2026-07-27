@@ -53,7 +53,9 @@ export const bungieHttpClient = async (config) => {
   try {
     result = /** @type {any} */ (await response.json());
   } catch (error) {
-    throw new Error("Could not convert response text to JSON: " + error);
+    throw new Error("Could not convert response text to JSON", {
+      cause: error,
+    });
   }
 
   if (
