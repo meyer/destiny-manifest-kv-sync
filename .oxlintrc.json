@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["unicorn", "oxc", "import", "promise"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "perf": "warn"
+  },
+  "env": {
+    "builtin": true,
+    "node": true,
+    "es2024": true
+  },
+  "ignorePatterns": ["manifest-cache/"],
+  "rules": {
+    // string concatenation is the established style in this repo
+    "unicorn/prefer-string-raw": "off",
+    // sequential awaits are deliberate: bulk uploads are paced on purpose
+    "no-await-in-loop": "off"
+  }
+}

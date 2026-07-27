@@ -1,5 +1,6 @@
 import { info } from "@actions/core";
 import { PlatformErrorCodes } from "bungie-api-ts/destiny2";
+
 import { getThingOrThrow } from "./utils.mjs";
 
 export class BungieAPIError extends Error {

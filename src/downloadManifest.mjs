@@ -1,9 +1,11 @@
 import { format } from "node:util";
+
 import { setFailed } from "@actions/core";
 import {
   getDestinyManifest,
   getDestinyManifestComponent,
 } from "bungie-api-ts/destiny2";
+
 import { bungieHttpClient } from "./bungieHttpClient.mjs";
 import { kvBulkPut, kvGetValue, kvPutValue } from "./cloudflareKv.mjs";
 import { invariant } from "./utils.mjs";

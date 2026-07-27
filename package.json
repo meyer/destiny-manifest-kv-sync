@@ -4,13 +4,19 @@
   "description": "GitHub action that syncs the latest Destiny 2 manifest to a specific Cloudflare Workers KV store",
   "author": "meyer",
   "private": true,
+  "scripts": {
+    "format": "oxfmt && oxlint --fix --quiet",
+    "lint": "oxlint",
+    "check": "oxfmt && oxlint --fix"
+  },
   "dependencies": {
     "@actions/core": "^3.0.0",
     "bungie-api-ts": "^5.10.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.8",
-    "@types/node": "^22"
+    "@types/node": "^24",
+    "oxfmt": "^0.60.0",
+    "oxlint": "^1.75.0"
   },
   "packageManager": "pnpm@10.15.0"
 }

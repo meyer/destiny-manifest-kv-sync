@@ -29,10 +29,10 @@ To force a re-upload — say, after a namespace is known to be half-written — 
 
 ## Required secrets
 
-| Secret | Notes |
-| --- | --- |
-| `BUNGIE_API_KEY` | |
-| `SERVER_URL` | sent as the `Origin` header to Bungie |
-| `CLOUDFLARE_ACCOUNT_ID` | |
-| `CLOUDFLARE_NAMESPACE_ID` | the target KV namespace |
-| `CLOUDFLARE_API_TOKEN` | needs **read and write** on Workers KV — reads are used for the version check |
+| Secret                    | Notes                                                                         |
+| ------------------------- | ----------------------------------------------------------------------------- |
+| `BUNGIE_API_KEY`          |                                                                               |
+| `SERVER_URL`              | sent as the `Origin` header to Bungie                                         |
+| `CLOUDFLARE_ACCOUNT_ID`   |                                                                               |
+| `CLOUDFLARE_NAMESPACE_ID` | the target KV namespace                                                       |
+| `CLOUDFLARE_API_TOKEN`    | needs **read and write** on Workers KV — reads are used for the version check |
