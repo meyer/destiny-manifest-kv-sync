@@ -1,63 +1,60 @@
-import { format } from "node:util";
+import ky, { HTTPError } from "ky";
+import pMap from "p-map";
 
 import { getThingOrThrow, sliceThingIntoChunks } from "./utils.mjs";
 
-/** Cloudflare caps a single bulk write at 10,000 key/value pairs. */
-const MAX_BULK_DATA_ITEMS = 10000;
+/**
+ * Key/value pairs per bulk request. Cloudflare's documented cap is 10,000, but
+ * definitions are large enough that big requests time out the API's own gateway
+ * with a 524. Reliability matters more than throughput for a job that, once the
+ * manifest is seeded, should almost never run.
+ */
+const BULK_PUT_CHUNK_SIZE = 1000;
 
-/** Split each batch into five requests that are sent in parallel. */
-const BULK_PUT_CHUNK_SIZE = MAX_BULK_DATA_ITEMS / 5;
+/** How many bulk requests may be in flight at once. */
+const CONCURRENCY = 3;
 
-/** @type {(path: string) => string} */
-const kvUrl = (path) =>
-  format(
-    "https://api.cloudflare.com/client/v4/accounts/%s/storage/kv/namespaces/%s/%s",
-    getThingOrThrow(
-      process.env.CLOUDFLARE_ACCOUNT_ID,
-      "process.env.CLOUDFLARE_ACCOUNT_ID is not set",
-    ),
-    getThingOrThrow(
-      process.env.CLOUDFLARE_NAMESPACE_ID,
-      "process.env.CLOUDFLARE_NAMESPACE_ID is not set",
-    ),
-    path,
-  );
-
-/** @type {() => Record<string, string>} */
-const authHeaders = () => ({
-  Authorization: `Bearer ${getThingOrThrow(
-    process.env.CLOUDFLARE_API_TOKEN,
-    "process.env.CLOUDFLARE_API_TOKEN is not set",
+const api = ky.create({
+  prefix: `https://api.cloudflare.com/client/v4/accounts/${getThingOrThrow(
+    process.env.CLOUDFLARE_ACCOUNT_ID,
+    "process.env.CLOUDFLARE_ACCOUNT_ID is not set",
+  )}/storage/kv/namespaces/${getThingOrThrow(
+    process.env.CLOUDFLARE_NAMESPACE_ID,
+    "process.env.CLOUDFLARE_NAMESPACE_ID is not set",
   )}`,
+  headers: {
+    Authorization: `Bearer ${getThingOrThrow(
+      process.env.CLOUDFLARE_API_TOKEN,
+      "process.env.CLOUDFLARE_API_TOKEN is not set",
+    )}`,
+  },
+  // ky defaults to 10s. Bulk writes of this size regularly take longer, and we
+  // want Cloudflare's own ~100s gateway timeout to surface as a 524 we can
+  // retry rather than an abort on our side.
+  timeout: 120_000,
+  retry: {
+    limit: 4,
+    // ky's defaults cover 408/413/429/500/502/503/504. Cloudflare's 52x family
+    // is its own, and 524 (gateway timeout) is exactly what we hit.
+    statusCodes: [408, 413, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524],
+    delay: (attemptCount) => 2 ** attemptCount * 1000,
+    backoffLimit: 30_000,
+    // `jitter: true` is *full* jitter — `Math.random() * delay` — which can
+    // wipe the backoff out entirely. Equal jitter keeps a floor of half the
+    // intended delay while still de-synchronising parallel retries.
+    jitter: (delay) => delay / 2 + Math.random() * (delay / 2),
+  },
 });
 
 /** @type {(items: Array<{ key: string, value: string }>) => Promise<void>} */
 const bulkPutRequest = async (items) => {
-  const response = await fetch(kvUrl("bulk"), {
-    method: "PUT",
-    headers: { ...authHeaders(), "Content-Type": "application/json" },
-    body: JSON.stringify(items),
-  });
+  /** @type {any} */
+  const result = await api.put("bulk", { json: items }).json();
 
-  const responseText = await response.text();
-
-  let responseJson;
-  try {
-    responseJson = JSON.parse(responseText);
-  } catch {
-    throw new Error("Received a non-JSON response: " + responseText);
-  }
-
-  if (
-    responseJson &&
-    typeof responseJson === "object" &&
-    responseJson.success !== true
-  ) {
-    throw new Error("response.success was not `true`: " + responseText);
-  }
-
-  if (response.status !== 200) {
-    throw new Error(response.status + " " + response.statusText);
+  if (result?.success !== true) {
+    throw new Error(
+      "response.success was not `true`: " + JSON.stringify(result),
+    );
   }
 };
 
@@ -68,32 +65,26 @@ const bulkPutRequest = async (items) => {
  * @type {(items: Array<{ key: string, value: string }>) => Promise<void>}
  */
 export const kvBulkPut = async (items) => {
-  const batches = sliceThingIntoChunks(items, MAX_BULK_DATA_ITEMS);
+  const chunks = sliceThingIntoChunks(items, BULK_PUT_CHUNK_SIZE);
+  console.info(
+    "Uploading %d items in %d chunks of up to %d, %d at a time",
+    items.length,
+    chunks.length,
+    BULK_PUT_CHUNK_SIZE,
+    CONCURRENCY,
+  );
 
-  let batchIndex = 0;
-  for (const batch of batches) {
-    const startNum = batchIndex * MAX_BULK_DATA_ITEMS;
-    const timeLabel = format(
-      "%d of %d: items %d-%d",
-      batchIndex + 1,
-      batches.length,
-      startNum + 1,
-      startNum + batch.length,
-    );
+  let completed = 0;
 
-    console.time(timeLabel);
-    await Promise.all(
-      sliceThingIntoChunks(batch, BULK_PUT_CHUNK_SIZE).map(
-        async (chunk, index) => {
-          console.log("Batch %d: %d items", index + 1, chunk.length);
-          await bulkPutRequest(chunk);
-        },
-      ),
-    );
-    console.timeEnd(timeLabel);
-
-    batchIndex++;
-  }
+  await pMap(
+    chunks,
+    async (chunk) => {
+      await bulkPutRequest(chunk);
+      completed++;
+      console.log("Chunk %d of %d done", completed, chunks.length);
+    },
+    { concurrency: CONCURRENCY },
+  );
 };
 
 /**
@@ -101,29 +92,16 @@ export const kvBulkPut = async (items) => {
  * @type {(key: string) => Promise<string | null>}
  */
 export const kvGetValue = async (key) => {
-  const response = await fetch(kvUrl("values/" + encodeURIComponent(key)), {
-    headers: authHeaders(),
-  });
-
-  if (response.status === 404) {
-    return null;
+  try {
+    return await api.get(`values/${encodeURIComponent(key)}`).text();
+  } catch (error) {
+    if (error instanceof HTTPError && error.response.status === 404) {
+      return null;
+    }
+    throw error;
   }
-
-  if (!response.ok) {
-    throw new Error(
-      format(
-        "Could not read KV key %s: %d %s",
-        key,
-        response.status,
-        response.statusText,
-      ),
-    );
-  }
-
-  return await response.text();
 };
 
 /** @type {(key: string, value: string) => Promise<void>} */
-export const kvPutValue = async (key, value) => {
+export const kvPutValue = async (key, value) =>
   await bulkPutRequest([{ key, value }]);
-};
